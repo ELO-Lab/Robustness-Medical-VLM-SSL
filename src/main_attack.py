@@ -5,7 +5,7 @@ from tqdm import tqdm
 import numpy as np
 import torch
 import json
-from modules.attack.attack import ES_1_Lambda, PGDAttack, ES_1_Lambda_Gradient, CEM_Attack, ESGD_Attack, NES_Attack, GridES_1_Lambda
+from modules.attack.attack import APGDAttack, ES_1_Lambda, PGDAttack, PGDRandomRestartAttack, ES_1_Lambda_Gradient, CEM_Attack, ESGD_Attack, NES_Attack, GridES_1_Lambda
 from modules.attack.evaluator import EvaluatePerturbation
 from modules.attack.util import seed_everything 
 from modules.utils.helpers import _extract_label, load_open_clip_model
@@ -146,6 +146,10 @@ def main(args):
     
     elif args.attacker_name == "PGD":
         save_dir = os.path.join(args.out_dir, args.model_name, args.mode_pretrained, args.dataset_name, f"attack_name={args.attacker_name}_mode={args.mode}_epsilon={args.epsilon}_steps={args.PGD_steps}_alpha={args.alpha}_norm={args.norm}_seed={args.seed}")
+    elif args.attacker_name == "PGD_RR":
+        save_dir = os.path.join(args.out_dir, args.model_name, args.mode_pretrained, args.dataset_name, f"attack_name={args.attacker_name}_mode={args.mode}_epsilon={args.epsilon}_steps={args.PGD_steps}_restarts={args.num_restart}_alpha={args.alpha}_norm={args.norm}_seed={args.seed}")
+    elif args.attacker_name == "APGD":
+        save_dir = os.path.join(args.out_dir, args.model_name, args.mode_pretrained, args.dataset_name, f"attack_name={args.attacker_name}_mode={args.mode}_epsilon={args.epsilon}_steps={args.APGD_steps}_restarts={args.apgd_n_restarts}_eot_iter={args.apgd_eot_iter}_rho={args.apgd_rho}_norm={args.norm}_seed={args.seed}")
     elif args.attacker_name == "ES_1_Lambda_Gradient":
         save_dir = os.path.join(args.out_dir, args.model_name, args.dataset_name, f"attack_name={args.attacker_name}_mode={args.mode}_epsilon={args.epsilon}_theta={args.theta}_lamda={args.lamda}_norm={args.norm}_seed={args.seed}")
     elif args.attacker_name == "CEM":
@@ -175,6 +179,29 @@ def main(args):
             norm=args.norm,
             steps=args.PGD_steps,
             evaluator=evaluator
+        )
+    elif args.attacker_name == "APGD":
+        attacker = APGDAttack(
+            evaluator=evaluator,
+            eps=args.epsilon,
+            norm=args.norm,
+            steps=args.APGD_steps,
+            n_restarts=args.apgd_n_restarts,
+            seed=args.seed,
+            eot_iter=args.apgd_eot_iter,
+            rho=args.apgd_rho,
+            device=args.device,
+        )
+    elif args.attacker_name == "PGD_RR":
+        attacker = PGDRandomRestartAttack(
+            evaluator=evaluator,
+            eps=args.epsilon,
+            alpha=args.alpha,
+            norm=args.norm,
+            steps=args.PGD_steps,
+            num_restart=args.num_restart,
+            seed=args.seed,
+            device=args.device,
         )
 
     elif args.attacker_name == "ES_1_Lambda_Gradient":
@@ -322,7 +349,7 @@ def get_args():
     
     # Attack configuration
     parser.add_argument("--attacker_name", type=str, required=True,
-                        choices=[ "ES_1_Lambda", "ES_1_Lambda_Gradient", 'PGD', "CEM", "ESGD", "NES", "GridES_1_Lambda"],
+                        choices=[ "ES_1_Lambda", "ES_1_Lambda_Gradient", "PGD", "PGD_RR", "APGD", "CEM", "ESGD", "NES", "GridES_1_Lambda"],
                         help="Name of attacker algorithm")
     parser.add_argument("--epsilon", type=float, default=8/255,
                         help="Maximum perturbation magnitude (default: 8/255)")
@@ -332,6 +359,14 @@ def get_args():
     parser.add_argument("--theta", type=float, default=0.001)
     parser.add_argument("--max_evaluation", type=int, default=10000)
     parser.add_argument("--PGD_steps", type=int, default=100)
+    parser.add_argument("--num_restart", type=int, default=1)
+    parser.add_argument("--APGD_steps", type=int, default=100)
+    parser.add_argument("--n_restarts", "--apgd_n_restarts",
+                        dest="apgd_n_restarts", type=int, default=1)
+    parser.add_argument("--eot_iter", "--apgd_eot_iter",
+                        dest="apgd_eot_iter", type=int, default=1)
+    parser.add_argument("--rho", "--apgd_rho",
+                        dest="apgd_rho", type=float, default=0.75)
     parser.add_argument("--lamda", type=int, default=50)
     parser.add_argument("--mu", type=int, default=8)
     parser.add_argument("--start_idx", type=int, default=0)
@@ -342,7 +377,7 @@ def get_args():
     parser.add_argument("--patch_size", type=int)
     parser.add_argument("--local_steps", type=int)
     parser.add_argument("--pattern", type=str, default='')
-    parser.add_argument("--mode_pretrained", type=str, default='scratch')
+    parser.add_argument("--mode_pretrained", type=str, default='scratch++')
     # NES
     parser.add_argument("--alpha", type=float, default=0.01)
     parser.add_argument("--batch_q", type=int)
