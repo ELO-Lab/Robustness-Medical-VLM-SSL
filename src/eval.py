@@ -1,10 +1,9 @@
 import os
 import json
-from tqdm import tqdm
-import numpy as np
-import random
-attack_method = "NES"
-attack_folder = "nes_attack"
+import re
+
+attack_method = "APGD"
+attack_folder = ""
 mode_pretrained = "scratch"
 
 # scratch: at
@@ -12,13 +11,13 @@ mode_pretrained = "scratch"
 # at: ssl
 
 models = [
-    # "medclip",
-    #  "entrep",
-    #   "biomedclip",
-    'rmedclip'
+     "medclip",
+    #"entrep",
+      #"biomedclip",
+     #'rmedclip'
       ]
 datasets = [
-    # "entrep",
+    #"entrep",
      "rsna"
     ]
 epsilons = [
@@ -27,118 +26,92 @@ epsilons = [
     #   0.08,
     #    0.1
        ]
-modes = ["pre_transform", "post_transform"]
+modes = [
+    "pre_transform", 
+    "post_transform"
+    ]
 
 # base_dir = r"D:\Gradient_based_ES_for_Attack_MedVLM\icml_full"
-base_dir = r"C:\Users\ADMIN\Downloads\icml_result_sub"
+base_dir = "/datastore/hoangln/KBS/attack_results"
+#base_dir = r"/datastore/khangtd/attack_results"
+def _legacy_pgd_step(data, history_path, budget):
+    if os.path.isfile(history_path):
+        with open(history_path) as history:
+            for line in history:
+                step, score = line.strip().split(",")
+                if int(step) <= budget and float(score) < 0:
+                    return int(step)
+        if data.get("clean_pred") != data.get("adv_pred"):
+            return budget
+        return None
+    if data.get("clean_pred") != data.get("adv_pred"):
+        return budget
+    if "clean_pred" in data:
+        return None
+    return data.get("success_evaluation")
 
 
 def eval_attack(dir_path, idxs, attack_method):
-    success = 0
-    success_iter = 0
-    l2 = 0
-
-
-
+    success = total_eval = count = 0
+    l2 = 0.0
+    match = re.search(r"_steps=(\d+)", os.path.basename(os.path.normpath(dir_path)))
+    default_steps = int(match.group(1)) if match else 100
     for sample_id in idxs:
-        info_path = os.path.join(dir_path, str(sample_id), 'info.json')
-        history_path = os.path.join(dir_path, str(sample_id), 'history.txt')
-        if not os.path.exists(info_path):
+        sample = os.path.join(dir_path, str(sample_id))
+        info_path = os.path.join(sample, "info.json")
+        if not os.path.isfile(info_path):
             continue
-
-        # print(info_path)
-        with open(info_path, "r") as f:
+        with open(info_path) as f:
             data = json.load(f)
 
-        if data['clean_pred'] != data['adv_pred'] and data['success_evaluation'] is not None and data['success_evaluation'] < 10001:
-        # if data['clean_pred'] != data['adv_pred'] and data['success_evaluation'] is not None:
-        # if data['clean_pred'] != data['adv_pred']:
-        # if data['success_evaluation'] is not None and data['success_evaluation'] < 10001:
-
-            success += 1
-
-        l2 += data.get('l2', 0)
-        # if data.get('l2', 0) == 0:
-        #     raise
-
-        if attack_method == "PGD":
-            if os.path.exists(history_path):
-                with open(history_path, "r") as f:
-                    for line in f:
-                        step, score = line.strip().split(',')
-                        if float(score) < 0:
-                            success_iter += int(step)
-                            break
+        first = data.get("success_evaluation")
+        if attack_method in {"PGD", "PGD_RR", "R-PGD", "RPGD", "APGD"}:
+            budget = data.get("max_steps", default_steps)
+            if "max_steps" not in data:
+                if attack_method == "PGD":
+                    first = _legacy_pgd_step(data, os.path.join(sample, "history.txt"), budget)
+                elif first is not None:
+                    raise ValueError(
+                        f"{sample}: legacy {attack_method} counts model calls. "
+                        "Rerun the attack to obtain optimization steps."
+                    )
         else:
-            if data['success_evaluation'] is None:
-                success_iter += 10000
-            else:
-                success_iter += data['success_evaluation']
-    
-    n = len(idxs)
-    print("Len: ", n)
+            budget = data.get("max_evaluation", 10000)
+
+        succeeded = first is not None and 0 <= first <= budget
+        success += int(succeeded)
+        total_eval += first if succeeded else budget
+        l2 += data.get("l2", 0)
+        count += 1
+
+    if not count:
+        raise ValueError(f"No info.json records found in {dir_path}")
     return {
-        "ASR(%)": round(success * 100 / n, 3),
-        "L2": round(l2 / n, 2),
-        "Query": round(success_iter / n, 2)
+        "ASR(%)": round(success * 100 / count, 3),
+        "L2": round(l2 / count, 2),
+        "Query": round(total_eval / count, 2),  # Historical key for #Eval
     }
 
-results = []
 
-for model in models:
-    for dataset in datasets:
-        if model == "entrep":
-            index_path = rf"evaluate_result\entrepclip_ssl_scratch_at.txt"
-        elif model == "rmedclip":
-            index_path = r"D:\Gradient_based_ES_for_Attack_MedVLM\evaluate_result\robustbiomedclip_ssl_scratch_at.txt"
-        else:
-            index_path = rf"evaluate_result\{model}_ssl_scratch_at.txt"
-
-
-
-        if not os.path.exists(index_path):
-            continue
-
-        for mode in modes:
-            for eps in epsilons:
-                dir_path = rf"{base_dir}\{attack_folder}\{model}\{mode_pretrained}\{dataset}"
-                for result_name in os.listdir(dir_path):
-                    if mode not in result_name:
-                        continue
-
-                    result_dir = os.path.join(dir_path, result_name)
-                    if not os.path.isdir(result_dir):
-                        continue
-
-                with open(index_path, 'r') as f:
-                    idxs = [int(line.strip()) for line in f.readlines()]
-                # print("Len: ", len(os.listdir(result_dir)))
-                # idxs = [int(sample_id) for sample_id in os.listdir(result_dir)]
-
-                # first_500 = idxs[:500]
-                # last_500  = idxs[-500:]
-                # sample_first = random.sample(first_500, 250)
-                # sample_last  = random.sample(last_500, 250)
-                # idxs = sample_first + sample_last
-                
-
-                # print(dir_path)
+def main():
+    for model in models:
+        index_name = {"entrep": "entrepclip", "rmedclip": "biomedclip"}.get(model, model)
+        index_path = f"evaluate_result/{index_name}_ssl_scratch_at.txt"
+        with open(index_path) as f:
+            idxs = [int(line.strip()) for line in f if line.strip()]
+        for dataset in datasets:
+            root = os.path.join(base_dir, model, mode_pretrained, dataset)
+            for mode in modes:
+                for eps in epsilons:
+                    prefix = f"attack_name={attack_method}_mode={mode}_epsilon={eps}_"
+                    for name in sorted(os.listdir(root)):
+                        path = os.path.join(root, name)
+                        if not name.startswith(prefix) or not os.path.isdir(path):
+                            continue
+                        metrics = eval_attack(path, idxs, attack_method)
+                        print(f"{path} ASR={metrics['ASR(%)']}% | "
+                              f"L2={metrics['L2']} | #Eval={metrics['Query']}")
 
 
-
-                metrics = eval_attack(result_dir, idxs, attack_method)
-
-                results.append({
-                    "model": model,
-                    "dataset": dataset,
-                    "mode": mode,
-                    "eps": eps,
-                    **metrics
-                })
-
-                print(
-                    f"[{model:10s} | {dataset:6s} | {mode:14s} | eps={eps}] "
-                    f"ASR={metrics['ASR(%)']}% | "
-                    f"L2={metrics['L2']} | "
-                    f"Query={metrics['Query']}"
-                )
+if __name__ == "__main__":
+    main()
