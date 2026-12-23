@@ -1,5 +1,5 @@
 from modules.dataset.factory import DatasetFactory
-from modules.utils.constants import MODEL_TRANSFORMS, DEFAULT_TEMPLATES, RSNA_CLASS_PROMPTS, RSNA_CLASS_PROMPTS, SIZE_TRANSFORM, DATA_ROOT, ENTREP_CLASS_PROMPTS
+from modules.utils.constants import MODEL_TRANSFORMS, DEFAULT_TEMPLATES, RSNA_CLASS_PROMPTS, SIZE_TRANSFORM, DATA_ROOT, ENTREP_CLASS_PROMPTS
 from modules.models.factory import ModelFactory
 from tqdm import tqdm
 import numpy as np
@@ -32,17 +32,7 @@ def main(args):
     # ============ size transform ===========
     size_transform = SIZE_TRANSFORM[args.model_name]
 
-
-
-   # ========= class_prompt_based ========= #
-    if args.model_name in ['medclip', 'biomedclip', 'rmedclip', 'ViT-B-32', 'ViT-B-16', "ViT-L-14"]:
-        class_prompts = RSNA_CLASS_PROMPTS
-    elif args.model_name == "entrep":
-        class_prompts = ENTREP_CLASS_PROMPTS    
-    num_classes = len(class_prompts)
-
-    # ========= class_prompt_based ========= #
-    class_prompts = RSNA_CLASS_PROMPTS
+    class_prompts = ENTREP_CLASS_PROMPTS if args.model_name == "entrep" else RSNA_CLASS_PROMPTS
     num_classes = len(class_prompts)
 
     # ========= Model ========= #
@@ -313,6 +303,10 @@ def main(args):
             'success_evaluation': result['success_evaluation'],
             'l2': result['l2']
         }
+        if args.attacker_name in {"PGD", "PGD_RR", "APGD"}:
+            info["max_steps"] = attacker.steps
+        else:
+            info["max_evaluation"] = args.max_evaluation
         with open(os.path.join(index_dir, "info.json"), "w") as f:
             json.dump(info, f, indent=4)
 

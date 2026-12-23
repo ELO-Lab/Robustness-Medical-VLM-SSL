@@ -4,7 +4,7 @@ from typing import Any, Dict
 from .util import clamp_eps, project_delta
 from tqdm import tqdm
 from time import time
-g_gpu = torch.Generator(device='cuda')
+g_gpu = torch.Generator(device='cuda' if torch.cuda.is_available() else 'cpu')
 
 
 class BaseAttack:
@@ -95,49 +95,16 @@ class ES_1_Lambda(BaseAttack):
 
 
 
-class PGDAttack(BaseAttack):
-    def __init__(self, eps, alpha, norm, steps, evaluator):
-        self.eps = eps
-        self.alpha = alpha
-        self.norm = norm
-        self.steps = steps
-        self.evaluator = evaluator
-    
-    def run(self):
-        delta = torch.zeros_like(self.evaluator.img_tensor).to(self.evaluator.img_tensor.device)
-        delta.requires_grad = True
-        success_evaluation = None
-        history = []
-        for step in range(self.steps):
-            margin, l2 = self.evaluator.evaluate_whitebox(delta)
-            loss = margin.mean()
-            history.append((step, float(loss.item())))
-            # print("Loss: ", loss)
-            loss.backward()
-            if loss < 0 and success_evaluation is None:
-                success_evaluation = success_evaluation
-                
-            with torch.no_grad():
-                if self.norm == "linf":
-                    grad_norm = torch.norm(delta.grad.view(delta.size(0), -1), dim=1).view(-1, 1, 1, 1)
-                    scaled_grad = delta.grad / (grad_norm + 1e-10)
-                    delta.data = delta - self.alpha * scaled_grad
-                    delta.data = clamp_eps(delta.data, self.eps, norm="linf")
-                elif self.norm == "l2":
-                    grad_norm = torch.norm(delta.grad.view(delta.size(0), -1), dim=1).view(-1, 1, 1, 1)
-                    scaled_grad = delta.grad / (grad_norm + 1e-10)
-                    delta.data = delta - self.alpha * scaled_grad
-                    delta.data = clamp_eps(delta.data, self.eps, norm="l2")
-                delta.grad.zero_()
-
-        final_margin, l2 = self.evaluator.evaluate_whitebox(delta)
-        return {
-            "best_delta": delta.detach(),
-            "best_margin": float(final_margin.item()),
-            "history": history,
-            "success_evaluation": step,
-            'l2': float(l2.item())
-        }
+def _step_result(best_delta, best_margin, best_l2, margins):
+    # Index 0 is the initialization. Each later index counts one projected update.
+    first_success = next((i for i, margin in enumerate(margins) if margin < 0), None)
+    return {
+        "best_delta": best_delta.detach(),
+        "best_margin": best_margin,
+        "l2": best_l2,
+        "history": list(enumerate(margins)),
+        "success_evaluation": first_success,
+    }
 
 
 class PGDRandomRestartAttack(BaseAttack):
@@ -175,7 +142,7 @@ class PGDRandomRestartAttack(BaseAttack):
             max=1.0 - self.evaluator.img_tensor,
         )
 
-    def _random_delta(self, generator):
+    def _initial_delta(self, generator):
         if self.norm == "linf":
             delta = 2 * torch.rand(
                 self.evaluator.img_tensor.shape,
@@ -200,27 +167,21 @@ class PGDRandomRestartAttack(BaseAttack):
         best_delta = None
         best_margin = float("inf")
         best_l2 = None
-        success_evaluation = None
-        history = []
-        num_evaluation = 0
-
+        # Compare restarts at the same step, independent of execution order.
+        margins = [float("inf")] * (self.steps + 1)
         for _ in range(self.num_restart):
-            delta = self._random_delta(generator)
-
-            for _ in range(self.steps):
-                delta_for_grad = delta.detach().requires_grad_(True)
+            delta = self._initial_delta(generator)
+            for step in range(self.steps + 1):
+                delta_for_grad = delta.detach().requires_grad_(step < self.steps)
                 margin, l2 = self.evaluator.evaluate_whitebox(delta_for_grad)
-                num_evaluation += 1
                 current_margin = float(margin.item())
-
+                margins[step] = min(margins[step], current_margin)
                 if current_margin < best_margin:
                     best_delta = delta.detach().clone()
                     best_margin = current_margin
                     best_l2 = float(l2.item())
-                history.append((num_evaluation, best_margin))
-
-                if current_margin < 0 and success_evaluation is None:
-                    success_evaluation = num_evaluation
+                if step == self.steps:
+                    break
 
                 gradient = torch.autograd.grad(margin.sum(), delta_for_grad)[0]
                 if self.norm == "linf":
@@ -232,24 +193,18 @@ class PGDRandomRestartAttack(BaseAttack):
                     direction = gradient / gradient_norm.clamp_min(1e-12)
                 delta = self._project(delta - self.alpha * direction)
 
-            final_margin, final_l2 = self.evaluator.evaluate_whitebox(delta)
-            num_evaluation += 1
-            final_margin_value = float(final_margin.item())
-            if final_margin_value < best_margin:
-                best_delta = delta.detach().clone()
-                best_margin = final_margin_value
-                best_l2 = float(final_l2.item())
-            history.append((num_evaluation, best_margin))
-            if final_margin_value < 0 and success_evaluation is None:
-                success_evaluation = num_evaluation
+        return _step_result(best_delta, best_margin, best_l2, margins)
 
-        return {
-            "best_delta": best_delta,
-            "best_margin": best_margin,
-            "history": history,
-            "success_evaluation": success_evaluation,
-            "l2": best_l2,
-        }
+
+class PGDAttack(PGDRandomRestartAttack):
+    """Single zero-start PGD with the same projected update as R-PGD."""
+
+    def __init__(self, eps, alpha, norm, steps, evaluator):
+        super().__init__(evaluator, eps, alpha, norm, steps, num_restart=1,
+                         device=evaluator.img_tensor.device)
+
+    def _initial_delta(self, generator):
+        return torch.zeros_like(self.evaluator.img_tensor)
 
 
 class APGDAttack(BaseAttack):
@@ -335,19 +290,13 @@ class APGDAttack(BaseAttack):
         best_delta = zero_delta
         best_margin = float(clean_margin.item())
         best_l2 = float(clean_l2.item())
-        history = [(1, best_margin)]
-        num_evaluation = 1
-        success_evaluation = None
-
-        if best_margin < 0:
-            success_evaluation = num_evaluation
+        margins = [best_margin] + [float("inf")] * self.steps
 
         for _ in range(self.n_restarts):
             delta = self._random_delta(generator)
             previous_delta = delta.clone()
             grad, margin, l2 = self._gradient(delta)
 
-            num_evaluation += self.eot_iter
             current_margin = float(margin.item())
             if current_margin < best_margin:
                 best_delta = delta.detach().clone()
@@ -363,11 +312,9 @@ class APGDAttack(BaseAttack):
             step_size = 2.0 * self.eps
             best_at_last_check = best_margin
 
-            history.append((num_evaluation, best_margin))
-            if best_margin < 0 and success_evaluation is None:
-                success_evaluation = num_evaluation
+            margins[0] = min(margins[0], current_margin)
 
-            for _ in range(self.steps):
+            for step in range(1, self.steps + 1):
                 with torch.no_grad():
                     proposal = delta - self._normalized_step(grad, step_size)
                     momentum = delta - previous_delta
@@ -377,7 +324,6 @@ class APGDAttack(BaseAttack):
                     )
 
                 grad, margin, l2 = self._gradient(delta)
-                num_evaluation += self.eot_iter
                 current_margin = float(margin.item())
                 recent_margins.append(current_margin)
 
@@ -386,9 +332,7 @@ class APGDAttack(BaseAttack):
                     best_margin = current_margin
                     best_l2 = float(l2.item())
 
-                history.append((num_evaluation, best_margin))
-                if best_margin < 0 and success_evaluation is None:
-                    success_evaluation = num_evaluation
+                margins[step] = min(margins[step], current_margin)
 
                 since_check += 1
                 if since_check == check_every:
@@ -401,20 +345,13 @@ class APGDAttack(BaseAttack):
                         delta = best_delta.clone()
                         previous_delta = delta.clone()
                         grad, _, _ = self._gradient(delta)
-                        num_evaluation += self.eot_iter
 
                     best_at_last_check = best_margin
                     recent_margins = [best_margin]
                     check_every = max(check_every - check_decrement, minimum_check)
                     since_check = 0
 
-        return {
-            "best_delta": best_delta.detach(),
-            "best_margin": best_margin,
-            "history": history,
-            "success_evaluation": success_evaluation,
-            "l2": best_l2,
-        }
+        return _step_result(best_delta, best_margin, best_l2, margins)
 
 
 class ES_1_Lambda_Gradient(BaseAttack):
