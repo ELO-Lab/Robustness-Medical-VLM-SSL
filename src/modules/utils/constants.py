@@ -181,56 +181,8 @@ RSNA_CLASS_PROMPTS = {
 #     ],
 # }
 
-ENTREP_CLASS_PROMPTS = {
-    'vocal-throat': [
-        "vocal cords visualized",
-        "vocal cord edema",
-        "vocal cord erythema",
-        "vocal cord thickening",
-        "glottic edema",
-        "supraglottic swelling",
-        "interarytenoid edema",
-        "tonsillar enlargement",
-        "oropharyngeal mucosa normal",
-        "no tonsillar exudate"
-    ],
-    'nose': [
-        "nasal mucosa erythema",
-        "nasal turbinate hypertrophy",
-        "nasal discharge",
-        "septal deviation",
-        "pale nasal mucosa",
-        "mucus in nasal cavity",
-        "inferior turbinate enlarged",
-        "nasal airway patent",
-        "visualized nasal cavity",
-        "no purulent discharge"
-    ],
-    'ear': [
-        "tympanic membrane intact",
-        "tympanic membrane erythema",
-        "tympanic membrane bulging",
-        "auditory canal edema",
-        "ear canal discharge",
-        "cerumen present",
-        "external auditory canal clear",
-        "tympanic membrane thickened",
-        "no middle ear effusion",
-        "auditory canal normal"
-    ],
-    'throat': [
-        "tonsillar edema",
-        "pharyngeal erythema",
-        "posterior oropharynx edema",
-        "mucus in oropharynx",
-        "oropharyngeal discharge",
-        "uvula midline",
-        "posterior pharyngeal wall erythema",
-        "oropharynx clear",
-        "no tonsillar hypertrophy",
-        "mucosa moist and pink"
-    ],
-}
+# Match the four prompts used to select the 120 eligible ENTRep images.
+ENTREP_CLASS_PROMPTS = {name: [f"a photo of {name}"] for name in ENTREP_TASKS}
 
 
 # Model weights

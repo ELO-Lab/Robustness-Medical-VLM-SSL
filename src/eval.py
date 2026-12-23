@@ -4,7 +4,7 @@ import re
 
 attack_method = "APGD"
 attack_folder = ""
-mode_pretrained = "scratch"
+mode_pretrained = os.environ.get("MODE_PRETRAINED", "scratch++")
 
 # scratch: at
 # ssl: scratch
@@ -31,9 +31,26 @@ modes = [
     "post_transform"
     ]
 
-# base_dir = r"D:\Gradient_based_ES_for_Attack_MedVLM\icml_full"
-base_dir = "/datastore/hoangln/KBS/attack_results"
-#base_dir = r"/datastore/khangtd/attack_results"
+base_dir = os.environ.get("OUTPUT_DIR", "attack_results")
+
+
+def _entrep_step(history_path, steps, restarts):
+    # Older run_entrep_5.sh logs include initialization in each restart.
+    first = None
+    count = 0
+    with open(history_path) as history:
+        for count, line in enumerate(history, 1):
+            index, margin = line.strip().split(",")
+            if int(index) != count:
+                raise ValueError(f"Unexpected evaluation index in {history_path}")
+            step = (count - 1) % (steps + 1)
+            if float(margin) < 0 and (first is None or step < first):
+                first = step
+    if count != restarts * (steps + 1):
+        raise ValueError(f"Incomplete restart history in {history_path}")
+    return first
+
+
 def _legacy_pgd_step(data, history_path, budget):
     if os.path.isfile(history_path):
         with open(history_path) as history:
@@ -66,9 +83,11 @@ def eval_attack(dir_path, idxs, attack_method):
 
         first = data.get("success_evaluation")
         if attack_method in {"PGD", "PGD_RR", "R-PGD", "RPGD", "APGD"}:
-            budget = data.get("max_steps", default_steps)
+            budget = data.get("max_steps", data.get("steps", default_steps))
             if "max_steps" not in data:
-                if attack_method == "PGD":
+                if "steps" in data and "restarts" in data:
+                    first = _entrep_step(os.path.join(sample, "history.txt"), budget, data["restarts"])
+                elif attack_method == "PGD":
                     first = _legacy_pgd_step(data, os.path.join(sample, "history.txt"), budget)
                 elif first is not None:
                     raise ValueError(

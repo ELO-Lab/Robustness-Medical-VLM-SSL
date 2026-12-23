@@ -11,13 +11,20 @@
 #SBATCH --gres=gpu:2g.35gb:1
 
 
+set -e
+# Slurm runs a spool copy. Accept submissions from either the repository or src.
+PROJECT_DIR="${PROJECT_DIR:-${SLURM_SUBMIT_DIR:-$(dirname -- "${BASH_SOURCE[0]}")}}"
+if [[ -f "$PROJECT_DIR/src/main_attack.py" ]]; then PROJECT_DIR="$PROJECT_DIR/src"; fi
+cd -- "$PROJECT_DIR"
+test -f main_attack.py || { echo "Set PROJECT_DIR to the repository or src directory" >&2; exit 1; }
+OUTPUT_DIR="${OUTPUT_DIR:-attack_results}"
+mkdir -p logs "$OUTPUT_DIR"
+if [[ -n "${CONDA_SH:-}" ]]; then
+    source "$CONDA_SH"
+    conda activate "${CONDA_ENV:-KBS_SSL}"
+fi
 nvidia-smi -L
 
-
-# ============================ Conda env ========================================
-source /datastore/khoatn/miniconda3/etc/profile.d/conda.sh
-conda activate KBS_SSL
-cd /datastore/khoatn/Gradient_based_ES_for_Attack_MedVLM
 export CUDA_MPS_PIPE_DIRECTORY=/tmp/nvidia-mps-job$SLURM_JOB_ID
 export CUDA_MPS_LOG_DIRECTORY=/tmp/nvidia-mps-log-job$SLURM_JOB_ID
 
@@ -40,8 +47,8 @@ python main_attack.py \
     --PGD_steps 100 \
     --alpha 0.01 \
     --mode post_transform \
-    --mode_pretrained scratch++ \
-    --out_dir /datastore/hoangln/KBS/attack_results
+    --mode_pretrained "${MODE_PRETRAINED:-scratch++}" \
+    --out_dir "$OUTPUT_DIR"
 
 python main_attack.py \
     --dataset_name rsna \
@@ -53,5 +60,5 @@ python main_attack.py \
     --PGD_steps 100 \
     --alpha 0.01 \
     --mode pre_transform \
-    --mode_pretrained scratch++ \
-    --out_dir /datastore/hoangln/KBS/attack_results
+    --mode_pretrained "${MODE_PRETRAINED:-scratch++}" \
+    --out_dir "$OUTPUT_DIR"
