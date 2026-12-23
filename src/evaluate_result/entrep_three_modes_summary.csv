@@ -1,0 +1,4 @@
+mode,checkpoint,accuracy,macro_f1
+scratch,entrep.pth,67.9912,51.2909
+ssl_sat,entrep_ssl_sat.pth,49.0066,40.1040
+at,entrep_AT.pt,83.8852,73.2141
